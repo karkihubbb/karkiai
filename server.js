@@ -21,7 +21,12 @@ app.get('/api/health', (_req, res) => {
     apiKeyConfigured: hasCloudKey(),
     puterConfigured: Boolean(process.env.PUTER_AUTH_TOKEN),
     provider: process.env.PUTER_AUTH_TOKEN ? 'Puter' : (process.env.GROQ_API_KEY ? 'Groq' : (process.env.GEMINI_API_KEY ? 'Gemini' : 'Pollinations (no key)')),
-    model: process.env.PUTER_AUTH_TOKEN ? (process.env.PUTER_MODEL || 'gpt-5.5') : (process.env.GROQ_API_KEY ? GROQ_MODEL : (process.env.GEMINI_API_KEY ? GEMINI_MODEL : 'openai'))
+    model: process.env.PUTER_AUTH_TOKEN ? (process.env.PUTER_MODEL || 'gpt-5.4-nano') : (process.env.GROQ_API_KEY ? GROQ_MODEL : (process.env.GEMINI_API_KEY ? GEMINI_MODEL : 'openai')),
+    providersConfigured: {
+      puter: Boolean(process.env.PUTER_AUTH_TOKEN),
+      groq: Boolean(process.env.GROQ_API_KEY),
+      gemini: Boolean(process.env.GEMINI_API_KEY)
+    }
   });
 });
 
@@ -126,22 +131,47 @@ async function searchWikipedia(query) {
 
 async function askPuter(messages) {
   if (!process.env.PUTER_AUTH_TOKEN) throw new Error('PUTER_AUTH_TOKEN is not configured');
-  const puter = initPuter(process.env.PUTER_AUTH_TOKEN);
-  const result = await puter.ai.chat(
-    [{ role: 'system', content: SYSTEM_PROMPT }, ...messages],
-    {
-      model: process.env.PUTER_MODEL || 'gpt-5.5',
-      normalize: true,
-      max_tokens: 4096,
-      temperature: 0.7
-    }
-  );
-  const raw = result?.message?.content;
-  const answer = (typeof raw === 'string' ? raw : Array.isArray(raw) ? raw.map(part => part.text || '').join('\\n') : '').trim();
-  if (!answer) throw new Error('Puter returned an empty answer');
-  return { answer, model: process.env.PUTER_MODEL || 'gpt-5.5', provider: 'Puter' };
-}
 
+  const model = process.env.PUTER_MODEL || 'gpt-5.4-nano';
+  const puter = initPuter(process.env.PUTER_AUTH_TOKEN);
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 45000);
+
+  try {
+    const result = await puter.ai.chat(
+      [{ role: 'system', content: SYSTEM_PROMPT }, ...messages],
+      {
+        model,
+        normalize: true,
+        max_tokens: 4096,
+        temperature: 0.7,
+        signal: controller.signal
+      }
+    );
+
+    // Puter normalizes responses to OpenAI-style message.content when normalize=true.
+    // Keep tolerant parsing so a provider/SDK response-shape change does not crash chat.
+    const raw = result?.message?.content ?? result?.content ?? result?.text ?? '';
+    const answer = (
+      typeof raw === 'string'
+        ? raw
+        : Array.isArray(raw)
+          ? raw.map(part => typeof part === 'string' ? part : (part?.text || '')).join('\n')
+          : typeof raw?.text === 'string'
+            ? raw.text
+            : ''
+    ).trim();
+
+    if (!answer) {
+      const finish = result?.finish_reason || result?.stopReason || 'unknown';
+      throw new Error(`Puter returned no text (finish reason: ${finish}). Check model availability and account access.`);
+    }
+
+    return { answer, model: result?.model || model, provider: 'Puter' };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
 async function askGroq(messages) {
   const response = await fetch('https://api.groq.com/openai/v1/chat/completions', {
     method: 'POST',
