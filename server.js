@@ -397,6 +397,12 @@ app.get('*', (_req, res) => {
   res.sendFile(path.join(__dirname, 'public', 'index.html'));
 });
 
-app.listen(PORT, () => {
-  console.log(`KarkiAI running on port ${PORT}`);
-});
+// Export the Express app for Vercel's serverless function runtime.
+// Keep the local/Render listener for development and existing deployments.
+if (require.main === module) {
+  app.listen(PORT, () => {
+    console.log(`KarkiAI running on port ${PORT}`);
+  });
+}
+
+module.exports = app;
